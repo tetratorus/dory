@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Minimal blob-memory agent. See README.md for design."""
-import os, re, sys, time, hashlib, subprocess, litellm
+import json, os, re, sys, time, hashlib, signal, subprocess, threading, litellm
 
 MODEL = "openai/deepseek-v4-pro"
 API_BASE = "https://api.deepseek.com/v1"
@@ -8,10 +8,12 @@ BLOB_DIR = "blobs"
 CHATS_DIR = "chats"
 CONTEXT_LIMIT = 160000  # ~40k tokens at 4 chars/token
 RESULT_STASH_LIMIT = 2000
-BASH_TIMEOUT = 60
+TOOL_TIMEOUT = 60
 LIFE_TAIL = 50
 AGENTS_DIR = "agents"
 MEMORY_LIMIT = 4000
+HEARTBEAT_INTERVAL = 60
+VERBOSE = "--verbose" in sys.argv
 
 REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')
 FULL_REF_RE = re.compile(r'±<hash=\w+ gist=[^>]*>±')
@@ -34,8 +36,11 @@ def now():
 
 
 def life(event):
+    line = f"[{now()}] {event}"
     with open(LIFE_PATH, "a") as f:
-        f.write(f"[{now()}] {event}\n")
+        f.write(line + "\n")
+    if VERBOSE:
+        print(line, flush=True)
 
 
 def stash(content, gist="", refs=()):
@@ -63,28 +68,189 @@ def llm(prompt):
     return f"<reasoning>\n{reasoning}\n</reasoning>\n{msg.content}" if reasoning else msg.content
 
 
-def compact(text, gist):
-    parent_h, parent_ref = stash(text, gist=f"{gist} (pre-compact)")
-    soul = open("SOUL.md").read()
-    mind = open("MIND.md").read()
-    memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
-    rewrite = llm(
-        f"{mind}\n\n{memory}\n\n"
-        f"Agent purpose:\n{soul}\n\n"
-        "Rewrite the context below to be shorter. You may:\n"
-        "  - summarize in prose,\n"
-        "  - keep passages verbatim,\n"
-        "  - keep existing ±<hash=... gist=...>± refs where they still matter,\n"
-        '  - carve sections into new blobs with [STASH gist="short preview"]content[/STASH];\n'
-        "    each such block is replaced by its ±<hash=... gist=...>± ref.\n"
-        f"The full pre-compaction text is already stashed as {parent_ref}.\n\n"
-        f"{text}"
+COMPACT_BOUNDARY = 0.30   # only touch the first 30% of context
+COMPACT_TARGET = 0.60     # shrink total context to 60% of current size
+
+_compacting = False
+
+
+def _numbered(text):
+    """Add line numbers to text for the chunk identifier."""
+    return "\n".join(f"{i+1}: {ln}" for i, ln in enumerate(text.splitlines()))
+
+
+def _find_boundary(context):
+    """Find the compaction boundary: 30% mark snapped forward to nearest turn boundary."""
+    mark = int(len(context) * COMPACT_BOUNDARY)
+    # snap forward to next newline that starts a turn-like pattern
+    idx = context.find("\n", mark)
+    if idx == -1:
+        return mark
+    return idx + 1
+
+
+def identify_chunks(context, soul, mind, harness, memory, lt):
+    """Phase 1: LLM identifies conceptual chunks in context. Returns list of {start, end} line numbers."""
+    numbered = _numbered(context)
+    resp = llm(
+        f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n"
+        f"<harness>\n{harness}\n</harness>\n\n"
+        f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
+        "Below is the agent's context with numbered lines. Identify the conceptual chunks — "
+        "logical units of work (e.g. reading a file, debugging, a conversation topic, a task). "
+        "Output JSONL, one line per chunk: {\"start\": <first_line>, \"end\": <last_line>}\n"
+        "Chunks must not overlap. Every line should belong to at most one chunk. "
+        "Output ONLY the JSONL lines, nothing else.\n\n"
+        f"{numbered}"
     )
-    rewrite = STASH_RE.sub(lambda m: stash(m.group(2).strip(), gist=m.group(1))[1], rewrite)
-    if parent_ref not in rewrite:
-        rewrite = f"{parent_ref}\n{rewrite}"
-    life(f"compact parent={parent_h} {len(text)}ch->{len(rewrite)}ch")
-    return rewrite
+    # strip reasoning if present
+    if "<reasoning>" in resp:
+        resp = resp.split("</reasoning>", 1)[-1].strip()
+    chunks = []
+    for line in resp.strip().splitlines():
+        line = line.strip()
+        if not line or not line.startswith("{"):
+            continue
+        try:
+            c = json.loads(line)
+            if "start" in c and "end" in c:
+                chunks.append({"start": int(c["start"]), "end": int(c["end"])})
+        except (json.JSONDecodeError, ValueError):
+            continue
+    return chunks
+
+
+def compact_chunk(chunk_text, soul, mind, harness, memory, lt):
+    """Phase 2: compact a single chunk. Returns (compacted_text, relevance 1-10)."""
+    resp = llm(
+        f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n"
+        f"<harness>\n{harness}\n</harness>\n\n"
+        f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
+        "Compact the following chunk of agent context. You may:\n"
+        "  - summarize in prose\n"
+        "  - keep important passages verbatim\n"
+        "  - keep existing ±<hash=... gist=...>± refs where they still matter\n\n"
+        "After your compacted text, on the last two lines output exactly:\n"
+        "GIST: <short description of what this chunk was about, max 80 chars>\n"
+        "RELEVANCE: <N>\n"
+        "where N is 1-10 (1 = completely stale, 10 = actively needed).\n\n"
+        f"{chunk_text}"
+    )
+    # strip reasoning if present
+    if "<reasoning>" in resp:
+        resp = resp.split("</reasoning>", 1)[-1].strip()
+    # parse gist and relevance from last lines
+    lines = resp.strip().splitlines()
+    relevance = 5
+    gist = chunk_text[:60]
+    compacted_end = len(lines)
+    for i in range(len(lines) - 1, max(len(lines) - 4, -1), -1):
+        ln = lines[i].strip()
+        m_rel = re.match(r'RELEVANCE:\s*(\d+)', ln)
+        m_gist = re.match(r'GIST:\s*(.+)', ln)
+        if m_rel:
+            relevance = max(1, min(10, int(m_rel.group(1))))
+            compacted_end = min(compacted_end, i)
+        elif m_gist:
+            gist = m_gist.group(1).strip()[:80]
+            compacted_end = min(compacted_end, i)
+    compacted = "\n".join(lines[:compacted_end]).strip()
+    # stash original with LLM-generated gist
+    _, parent_ref = stash(chunk_text, gist=gist)
+    if parent_ref not in compacted:
+        compacted = f"{parent_ref}\n{compacted}"
+    return compacted, relevance
+
+
+def compact(context, soul, mind, harness, memory, lt):
+    """Chunked compaction: identify → boundary cutoff → parallel compact → selective swap-in."""
+    original_len = len(context)
+    target_len = int(original_len * COMPACT_TARGET)
+    context_lines = context.splitlines()
+
+    # Phase 1: identify chunks
+    chunks = identify_chunks(context, soul, mind, harness, memory, lt)
+    if not chunks:
+        life("compact: no chunks identified, skipping")
+        return context
+
+    # Boundary cutoff: only compact chunks in the first 30%
+    boundary = _find_boundary(context)
+    # convert char boundary to line number
+    char_count = 0
+    boundary_line = len(context_lines)
+    for i, ln in enumerate(context_lines):
+        char_count += len(ln) + 1
+        if char_count >= boundary:
+            boundary_line = i + 1
+            break
+
+    eligible = [c for c in chunks if c["end"] <= boundary_line]
+    if not eligible:
+        life("compact: no chunks before boundary, skipping")
+        return context
+
+    life(f"compact: {len(eligible)}/{len(chunks)} chunks eligible (boundary line {boundary_line})")
+
+    # Phase 2: parallel compaction
+    results = {}  # chunk index -> (compacted, relevance, original_text)
+
+    def _do_compact(idx, chunk):
+        chunk_text = "\n".join(context_lines[chunk["start"] - 1:chunk["end"]])
+        compacted, relevance = compact_chunk(chunk_text, soul, mind, harness, memory, lt)
+        results[idx] = (compacted, relevance, chunk_text)
+
+    threads = []
+    for i, chunk in enumerate(eligible):
+        t = threading.Thread(target=_do_compact, args=(i, chunk))
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
+
+    # Phase 3: selective swap-in by relevance
+    # sort by relevance ascending (least relevant first)
+    sorted_indices = sorted(results.keys(), key=lambda i: results[i][1])
+
+    # track which chunks to swap
+    swap_set = set()
+    projected_len = original_len
+    for idx in sorted_indices:
+        compacted, relevance, original_text = results[idx]
+        savings = len(original_text) - len(compacted)
+        if savings <= 0:
+            continue
+        swap_set.add(idx)
+        projected_len -= savings
+        if projected_len <= target_len:
+            break
+
+    if not swap_set:
+        life("compact: no beneficial swaps found")
+        return context
+
+    # Reassemble: walk through context lines, replace swapped chunks
+    out = []
+    skip_until = 0
+    for i, ln in enumerate(context_lines):
+        line_num = i + 1
+        if line_num < skip_until:
+            continue
+        # check if this line starts a swapped chunk
+        swapped = False
+        for idx in swap_set:
+            chunk = eligible[idx]
+            if line_num == chunk["start"]:
+                out.append(results[idx][0])  # compacted text
+                skip_until = chunk["end"] + 1
+                swapped = True
+                break
+        if not swapped and line_num >= skip_until:
+            out.append(ln)
+
+    result = "\n".join(out)
+    life(f"compact: {original_len}ch->{len(result)}ch, swapped {len(swap_set)} chunks")
+    return result
 
 
 def _read_lines(path, rest):
@@ -152,7 +318,7 @@ def run_tool(name, args):
     if name == "LIST":
         return "\n".join(sorted(os.listdir(a or ".")))
     if name == "BASH":
-        p = subprocess.run(a, shell=True, capture_output=True, text=True, timeout=BASH_TIMEOUT)
+        p = subprocess.run(a, shell=True, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
         return (p.stdout + p.stderr) or f"(exit {p.returncode}, no output)"
     if name == "SAY":
         parts = a.split(None, 1)
@@ -165,6 +331,16 @@ def run_tool(name, args):
         return f"sent to {chat_id}"
     if name == "COMPACT":
         return "__COMPACT__"
+    if name == "UNCOMPACT":
+        m = REF_RE.search(a)
+        h = m.group(1) if m else a.strip()
+        try:
+            body = blob_body(h)
+        except FileNotFoundError:
+            return f"error: blob {h} not found"
+        return f"__UNCOMPACT__:{h}:{body}"
+    if name == "END":
+        return "error: END is not available. Use SAY to communicate, then wait for new messages."
     return f"unknown tool: {name}"
 
 
@@ -198,7 +374,8 @@ def tail_chats():
 
 def main():
     global SELF, SELF_DIR, LIFE_PATH, MEMORY_PATH
-    resume = sys.argv[1] if len(sys.argv) > 1 else None
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    resume = args[0] if args else None
     if resume:
         if not os.path.isdir(f"{AGENTS_DIR}/{resume}"):
             raise SystemExit(f"agent dir not found: {AGENTS_DIR}/{resume}")
@@ -236,35 +413,54 @@ def main():
         context = f"[boot] you are agent {SELF} (identity: {self_ref}).\n"
         life(f"boot self={SELF}")
     turn = last_turn_number()
+    last_turn_end = time.time()
     while True:
-        turn += 1
         inbound = tail_chats()
-        if inbound:
-            _, inbound_ref = stash(inbound, gist=f"turn {turn} inbound: {inbound[:80]}")
-            life(f"turn {turn} inbound {inbound_ref}")
-            context += f"\n{inbound}\n"
-        mind = open("MIND.md").read().replace("<self>", SELF)
-        memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
-        lt = life_tail()
-        resp = llm(f"{soul}\n\n{mind}\n\n[harness]\n{harness}\n\n{memory}\n\n[life]\n{lt}\n\n{context}")
-        _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
-        life(f"turn {turn} resp {resp_ref}")
-        context += f"\n{resp}\n"
-        m = TOOL_RE.search(resp)
-        if not m:
-            context += "\n[note: no tool call detected in last response]\n"
-        elif m.group(1) == "END":
-            life(f"turn {turn} end")
-            break
-        else:
+        if not inbound:
+            if time.time() - last_turn_end >= HEARTBEAT_INTERVAL:
+                inbound = "<heartbeat/>"
+            else:
+                time.sleep(1)
+                continue
+        turn += 1
+        _, inbound_ref = stash(inbound, gist=f"turn {turn} inbound: {inbound[:80]}")
+        life(f"turn {turn} inbound {inbound_ref}")
+        context += f"\n{inbound}\n"
+        while True:
+            mind = open("MIND.md").read().replace("<self>", SELF)
+            memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
+            lt = life_tail()
+            resp = llm(f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+            _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
+            life(f"turn {turn} resp {resp_ref}")
+            context += f"\n{resp}\n"
+            m = TOOL_RE.search(resp)
+            if not m:
+                break
             name, args = m.group(1), m.group(2)
+            def _timeout_handler(*_): raise TimeoutError("tool timed out")
             try:
+                prev = signal.signal(signal.SIGALRM, _timeout_handler)
+                signal.alarm(TOOL_TIMEOUT)
                 result = run_tool(name, args)
             except Exception as e:
                 result = f"error: {e}"
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, prev)
             if result == "__COMPACT__":
                 life(f"turn {turn} agent-triggered compact")
-                context = f"[compacted at turn {turn}]\n" + compact(context, f"agent-triggered compaction at {len(context)} chars") + "\n"
+                context = compact(context, soul, mind, harness, memory, lt)
+            elif result.startswith("__UNCOMPACT__:"):
+                _, h, body = result.split(":", 2)
+                ref_pattern = f"±<hash={h} gist="
+                found = False
+                for m in REF_RE.finditer(context):
+                    if m.group(1) == h:
+                        context = context[:m.start()] + body + context[m.end():]
+                        found = True
+                        break
+                life(f"turn {turn} uncompact {h} {'ok' if found else 'ref not in context'}")
             else:
                 _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
                 life(f"turn {turn} tool {name} result {result_ref}")
@@ -272,11 +468,49 @@ def main():
                     context += f"\n[{name}] {result}\n"
                 else:
                     context += f"\n[{name}] {result_ref}\n"
-        if len(context) > CONTEXT_LIMIT:
-            context = f"[compacted at turn {turn}]\n" + compact(context, f"rolling compaction at {len(context)} chars") + "\n"
-        open(f"{SELF_DIR}/context.md", "w").write(context)
-        if not inbound:
-            time.sleep(1)
+            if len(context) > CONTEXT_LIMIT and not _compacting:
+                _start_background_compact(context, soul, mind, harness, memory, lt)
+            # check if background compaction finished
+            compacted = _collect_background_compact(context)
+            if compacted is not None:
+                context = compacted
+            open(f"{SELF_DIR}/context.md", "w").write(context)
+        last_turn_end = time.time()
+
+
+_compact_result = None  # (snapshot_len, compacted_text) when background compact finishes
+
+
+def _start_background_compact(context, soul, mind, harness, memory, lt):
+    global _compacting
+    _compacting = True
+    snapshot_len = len(context)
+
+    def _run():
+        global _compact_result, _compacting
+        try:
+            result = compact(context, soul, mind, harness, memory, lt)
+            _compact_result = (snapshot_len, result)
+        except Exception as e:
+            life(f"background compact error: {e}")
+        finally:
+            _compacting = False
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+
+
+def _collect_background_compact(context):
+    global _compact_result
+    if _compact_result is None:
+        return None
+    snapshot_len, compacted = _compact_result
+    _compact_result = None
+    # append anything added to context since compaction started
+    new_tail = context[snapshot_len:]
+    result = compacted + new_tail
+    life(f"background compact merged: {len(context)}ch->{len(result)}ch")
+    return result
 
 
 if __name__ == "__main__":

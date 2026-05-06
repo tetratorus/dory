@@ -4,8 +4,9 @@ Minimal blob-memory agent. One file, two markdown seeds, one folder.
 
 > Named for the fish in *Finding Nemo* — the one with short-term
 > memory loss. Agents today are bad at forgetting, and worse at
-> remembering that they forgot. But evolution didn't select for
-> photographic memory in humans for a reason: when you're planning a
+> remembering that they forgot. Forgetting is a *good* thing actually.
+> Evolution didn't select for photographic memory in humans for a
+> reason: when you're planning a
 > trip to Japan and you're picking a seat on the flight, you don't
 > need sushi restaurants in your head — and later, when you're
 > planning meals, you can rehydrate that context on demand. Dory does
@@ -36,8 +37,10 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   it edits with `EDIT_FILE`.
 
 - **Memory is a single string.** Each turn: call LLM with
-  `SOUL + MIND + memory`, append the response and the tool result back
-  into memory, repeat.
+  `SOUL + MIND + harness + context + MEMORY + LIFE`, append the response
+  and the tool result back into context, repeat. Ordered for LLM prompt
+  caching — stable prefix first, append-only context next, volatile
+  tail last.
 
 - **Blobs are the substrate.** Every LLM response and every tool result
   is stashed as a blob under `blobs/`; the ref is appended to `LIFE.md`.
@@ -46,14 +49,19 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   holds content inline for free access; older content may only appear
   as a `±<hash=... gist=...>±` reference after compaction.
 
-- **Compaction preserves reachability.** When memory exceeds 40000
-  chars, the full pre-compaction memory is stashed as a blob, the LLM
-  writes a summary using the MIND strategy, and any `±<hash=...>±`
-  references dropped from the summary are appended verbatim. This is
-  code-enforced — no blob ever becomes unreachable.
+- **Chunked compaction.** When context exceeds the limit, compaction
+  runs in the background. Phase 1: an LLM call identifies conceptual
+  chunks in the first 30% of context. Phase 2: each chunk is compacted
+  in parallel — the compactor sees the full agent state (soul, mind,
+  harness, memory, life) and returns a summary, a relevance score
+  (1–10), and a gist. Chunks are swapped in from least to most relevant
+  until context shrinks to 60% of its current size. The recent 70% of
+  context is never touched. Originals are stashed as blobs with
+  LLM-generated gists; `UNCOMPACT` rehydrates any ref inline.
 
-- **Graceful forgetting.** Summarisation is semantic, not truncation.
-  Old turns lose resolution but stay reachable via parent-hash chains.
+- **Graceful forgetting.** Compaction is semantic, not truncation.
+  Old turns lose resolution but stay reachable via blob refs.
+  The agent can `UNCOMPACT` any ref to pull it back into context.
 
 - **Chat = file.** Each room is `chats/<id>.md`, append-only. Lines are
   tagged `[USER:name ts]` or `[AGENT:name ts]`. Agents subscribe by
@@ -71,9 +79,9 @@ python agent.py            # fresh boot: new identity
 python agent.py <hash>     # resume an existing agent by its <self> hash
 ```
 
-Defaults to `deepseek-v4-pro` via a local proxy at `localhost:8183`
-(see `MODEL` and `API_BASE` at the top of `agent.py`). Reasoning
+Defaults to `deepseek-v4-pro` via `api.deepseek.com`. Reasoning
 content is captured and prepended to context inside `<reasoning>` tags.
+Pass `--verbose` to print LIFE events to stdout.
 
 Each fresh boot generates a new content-addressed identity: the agent
 stashes a blob of its SOUL plus boot timestamp, and uses that hash as
