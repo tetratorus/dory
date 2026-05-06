@@ -68,8 +68,8 @@ def llm(prompt):
     return f"<reasoning>\n{reasoning}\n</reasoning>\n{msg.content}" if reasoning else msg.content
 
 
-COMPACT_BOUNDARY = 0.70   # only touch the first 70% of context
-COMPACT_TARGET = 0.60     # shrink total context to 60% of current size
+COMPACT_BOUNDARY = 0.66   # only touch the first 2/3 of context
+COMPACT_RATIO = 0.50      # compress eligible chunks to 50% of their size
 
 _compacting = False
 
@@ -80,7 +80,7 @@ def _numbered(text):
 
 
 def _find_boundary(context):
-    """Find the compaction boundary: 70% mark snapped forward to nearest turn boundary."""
+    """Find the compaction boundary: 2/3 mark snapped forward to nearest turn boundary."""
     mark = int(len(context) * COMPACT_BOUNDARY)
     # snap forward to next newline that starts a turn-like pattern
     idx = context.find("\n", mark)
@@ -161,8 +161,7 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             force_start=None, force_end=None, target_ratio=None):
     """Chunked compaction: identify → boundary cutoff → parallel compact → selective swap-in."""
     original_len = len(context)
-    ratio = target_ratio or COMPACT_TARGET
-    target_len = int(original_len * ratio)
+    ratio = target_ratio or COMPACT_RATIO
     context_lines = context.splitlines()
 
     if force_start is not None and force_end is not None:
@@ -176,7 +175,7 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             life("compact: no chunks identified, skipping")
             return context
 
-        # Boundary cutoff: only compact chunks in the first 70%
+        # Boundary cutoff: only compact chunks in the first 2/3
         boundary = _find_boundary(context)
         # convert char boundary to line number
         char_count = 0
@@ -214,17 +213,21 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
     # sort by relevance ascending (least relevant first)
     sorted_indices = sorted(results.keys(), key=lambda i: results[i][1])
 
+    # target: compress eligible content to ratio of its original size
+    eligible_len = sum(len(r[2]) for r in results.values())
+    target_eligible_len = int(eligible_len * ratio)
+
     # track which chunks to swap
     swap_set = set()
-    projected_len = original_len
+    current_eligible_len = eligible_len
     for idx in sorted_indices:
         compacted, relevance, original_text = results[idx]
         savings = len(original_text) - len(compacted)
         if savings <= 0:
             continue
         swap_set.add(idx)
-        projected_len -= savings
-        if projected_len <= target_len:
+        current_eligible_len -= savings
+        if current_eligible_len <= target_eligible_len:
             break
 
     if not swap_set:
@@ -251,7 +254,8 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             out.append(ln)
 
     result = "\n".join(out)
-    life(f"compact: {original_len}ch->{len(result)}ch, swapped {len(swap_set)} chunks")
+    actual_ratio = len(result) / original_len if original_len else 1
+    life(f"compact: {original_len}ch->{len(result)}ch ({actual_ratio:.0%}), swapped {len(swap_set)} chunks")
     return result
 
 
@@ -524,7 +528,8 @@ def _collect_background_compact(context):
     # append anything added to context since compaction started
     new_tail = context[snapshot_len:]
     result = compacted + new_tail
-    life(f"background compact merged: {len(context)}ch->{len(result)}ch")
+    merge_ratio = len(result) / len(context) if context else 1
+    life(f"background compact merged: {len(context)}ch->{len(result)}ch ({merge_ratio:.0%})")
     return result
 
 
