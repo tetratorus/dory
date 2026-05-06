@@ -1,25 +1,39 @@
-# agent
+# Dory
 
-Minimal blob-memory agent. One file, three markdown seeds, one folder.
+Minimal blob-memory agent. One file, two markdown seeds, one folder.
+
+> Named for the fish in *Finding Nemo* — the one with short-term
+> memory loss. Agents today are bad at forgetting, and worse at
+> remembering that they forgot. But evolution didn't select for
+> photographic memory in humans for a reason: when you're planning a
+> trip to Japan and you're picking a seat on the flight, you don't
+> need sushi restaurants in your head — and later, when you're
+> planning meals, you can rehydrate that context on demand. Dory does
+> the same: old turns blur into blob refs, out of the way but
+> reachable.
 
 ```
-agent.py          — the loop
-SOUL.md           — purpose + tool format (immutable at runtime)
-MIND.md           — memory-management strategy (agent may edit)
-LIFE.md           — append-only event log (runtime writes it)
-blobs/            — content-addressed blob store
-chats/<id>.md     — chat rooms (one file per room, append-only)
-agents/<self>/    — per-agent subscription dir (symlinks to chats/)
-                    <self> is the hash of (SOUL + boot timestamp)
+agent.py             — the loop
+SOUL.md              — purpose + tool format (immutable)
+MIND.md              — memory-management strategy (immutable)
+blobs/               — content-addressed blob store (shared)
+chats/<id>.md        — chat rooms (one file per room, append-only)
+agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
+  ├ LIFE.md          — append-only event log (every turn, every tool)
+  ├ MEMORY.md        — agent-editable working notes (capped at 4000ch)
+  ├ context.md       — last live context (resume point)
+  └ subs/            — chat subscriptions (symlinks into chats/)
 ```
 
 ## Design
 
-- **SOUL / MIND / LIFE.** SOUL is the agent's purpose (prepended every
-  turn, treat as immutable — spawn a new agent for a new SOUL). MIND is
-  its memory-management strategy (loaded every turn, agent can edit).
-  LIFE is an append-only event log of tool calls and compactions,
-  readable by the agent on demand.
+- **SOUL / MIND / LIFE / MEMORY.** SOUL is the agent's purpose
+  (prepended every turn, immutable — spawn a new agent for a new SOUL).
+  MIND is its memory-management strategy (loaded every turn, also
+  immutable). LIFE is the append-only event log of tool calls and
+  compactions, per-identity; the last 50 lines are injected each turn.
+  MEMORY is the agent's own scratchpad — learned preferences and notes
+  it edits with `EDIT_FILE`.
 
 - **Memory is a single string.** Each turn: call LLM with
   `SOUL + MIND + memory`, append the response and the tool result back
@@ -52,13 +66,20 @@ agents/<self>/    — per-agent subscription dir (symlinks to chats/)
 
 ```bash
 pip install -r requirements.txt
-python agent.py
+export DEEPSEEK_API_KEY=...
+python agent.py            # fresh boot: new identity
+python agent.py <hash>     # resume an existing agent by its <self> hash
 ```
 
-Each boot generates a new content-addressed identity: the agent
-stashes a blob containing its SOUL and boot timestamp, and uses that
-blob's hash as its name. Two agents with the same SOUL booted at
-different times get distinct identities; `agents/<self>/` is created
-under that hash.
+Defaults to `deepseek-v4-pro` via a local proxy at `localhost:8183`
+(see `MODEL` and `API_BASE` at the top of `agent.py`). Reasoning
+content is captured and prepended to context inside `<reasoning>` tags.
 
-Edit `SOUL.md` to give the agent a purpose before running.
+Each fresh boot generates a new content-addressed identity: the agent
+stashes a blob of its SOUL plus boot timestamp, and uses that hash as
+its name. Two agents with the same SOUL booted at different times get
+distinct identities; their state lives under `agents/<self>/`.
+
+Edit `SOUL.md` to give the agent a purpose before running. Talk to a
+running agent with `python chat.py [room_id]` (defaults to room
+`dev`). Wipe runtime state with `python clean.py`.
