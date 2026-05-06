@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Minimal blob-memory agent. See README.md for design."""
-import os, re, sys, time, base64, hashlib, mimetypes, subprocess, litellm
+import os, re, sys, time, hashlib, subprocess, litellm
 
 MODEL = "openai/deepseek-v4-pro"
-API_BASE = "http://localhost:8183/deepseek/v1"
+API_BASE = "https://api.deepseek.com/v1"
 BLOB_DIR = "blobs"
 CHATS_DIR = "chats"
 CONTEXT_LIMIT = 160000  # ~40k tokens at 4 chars/token
@@ -13,7 +13,7 @@ LIFE_TAIL = 50
 AGENTS_DIR = "agents"
 MEMORY_LIMIT = 4000
 
-REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*?(?: mime=([^ >]+))?>±')
+REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')
 FULL_REF_RE = re.compile(r'±<hash=\w+ gist=[^>]*>±')
 TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)
 STASH_RE = re.compile(r'\[STASH gist="([^"]*)"\](.*?)\[/STASH\]', re.DOTALL)
@@ -38,16 +38,13 @@ def life(event):
         f.write(f"[{now()}] {event}\n")
 
 
-def stash(content, gist="", refs=(), mime="text/plain"):
-    if isinstance(content, bytes):
-        content = base64.b64encode(content).decode()
+def stash(content, gist="", refs=()):
     refs_line = " ".join(refs)
-    body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\nmime: {mime}\n---\n{content}"
+    body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\n---\n{content}"
     h = hashlib.sha256(body.encode()).hexdigest()[:12]
     open(f"{BLOB_DIR}/{h}", "w").write(body)
     safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:80]
-    mime_tag = "" if mime == "text/plain" else f" mime={mime}"
-    return h, f"±<hash={h} gist={safe}{mime_tag}>±"
+    return h, f"±<hash={h} gist={safe}>±"
 
 
 def blob_body(h):
@@ -55,32 +52,12 @@ def blob_body(h):
     return text.split("\n---\n", 1)[1] if "\n---\n" in text else text
 
 
-def parse_multimodal(prompt):
-    """Split prompt into LLM content parts; image refs become image_url parts."""
-    parts, last = [], 0
-    for m in REF_RE.finditer(prompt):
-        mime = m.group(2)
-        if mime and mime.startswith("image/"):
-            if prompt[last:m.start()]:
-                parts.append({"type": "text", "text": prompt[last:m.start()]})
-            parts.append({
-                "type": "image_url",
-                "image_url": {"url": f"data:{mime};base64,{blob_body(m.group(1))}"},
-            })
-            last = m.end()
-    if not parts:
-        return prompt
-    if prompt[last:]:
-        parts.append({"type": "text", "text": prompt[last:]})
-    return parts
-
-
 def llm(prompt):
     msg = litellm.completion(
         model=MODEL,
         api_base=API_BASE,
         api_key=os.environ["DEEPSEEK_API_KEY"],
-        messages=[{"role": "user", "content": parse_multimodal(prompt)}],
+        messages=[{"role": "user", "content": prompt}],
     ).choices[0].message
     reasoning = getattr(msg, "reasoning_content", None) or ""
     return f"<reasoning>\n{reasoning}\n</reasoning>\n{msg.content}" if reasoning else msg.content
@@ -154,15 +131,6 @@ def run_tool(name, args):
         parts = a.split()
         path, rest = parts[0], " ".join(parts[1:])
         return _read_lines(path, rest)
-    if name == "READ_IMAGE":
-        path = a.strip()
-        mime, _ = mimetypes.guess_type(path)
-        if not mime or not mime.startswith("image/"):
-            return f"error: {path} is not a recognized image type (got mime={mime})"
-        with open(path, "rb") as f:
-            data = f.read()
-        _, ref = stash(data, gist=f"image {os.path.basename(path)}, {len(data)} bytes", mime=mime)
-        return ref
     if name == "WRITE_FILE":
         path, _, content = a.partition("\n")
         if path.strip() in ("SOUL.md", "MIND.md"):
