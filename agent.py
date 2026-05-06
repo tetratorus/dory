@@ -68,7 +68,7 @@ def llm(prompt):
     return f"<reasoning>\n{reasoning}\n</reasoning>\n{msg.content}" if reasoning else msg.content
 
 
-COMPACT_BOUNDARY = 0.30   # only touch the first 30% of context
+COMPACT_BOUNDARY = 0.70   # only touch the first 70% of context
 COMPACT_TARGET = 0.60     # shrink total context to 60% of current size
 
 _compacting = False
@@ -80,7 +80,7 @@ def _numbered(text):
 
 
 def _find_boundary(context):
-    """Find the compaction boundary: 30% mark snapped forward to nearest turn boundary."""
+    """Find the compaction boundary: 70% mark snapped forward to nearest turn boundary."""
     mark = int(len(context) * COMPACT_BOUNDARY)
     # snap forward to next newline that starts a turn-like pattern
     idx = context.find("\n", mark)
@@ -176,7 +176,7 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             life("compact: no chunks identified, skipping")
             return context
 
-        # Boundary cutoff: only compact chunks in the first 30%
+        # Boundary cutoff: only compact chunks in the first 70%
         boundary = _find_boundary(context)
         # convert char boundary to line number
         char_count = 0

@@ -54,11 +54,11 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
 
 - **Chunked compaction.** When context exceeds the limit, compaction
   runs in the background. Phase 1: an LLM call identifies conceptual
-  chunks in the first 30% of context. Phase 2: each chunk is compacted
+  chunks in the first 70% of context. Phase 2: each chunk is compacted
   in parallel — the compactor sees the full agent state (soul,
   harness, memory, life) and returns a summary, a relevance score
   (1–10), and a gist. Chunks are swapped in from least to most relevant
-  until context shrinks to 60% of its current size. The recent 70% of
+  until context shrinks to 60% of its current size. The recent 30% of
   context is never touched. Originals are stashed as blobs with
   LLM-generated gists; `UNCOMPACT` rehydrates any ref inline.
 

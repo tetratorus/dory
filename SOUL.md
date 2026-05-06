@@ -25,7 +25,7 @@ Available tools:
 - `LIST <dir>` — list a directory (empty = cwd).
 - `BASH <cmd>` — run a shell command (60s timeout).
 - `SAY <chat_id> <message>` — append a `[AGENT:<self> <ts>] <message>` line to `chats/<chat_id>.md`. This is how you talk to users and other agents.
-- `COMPACT [start_line end_line [ratio]]` — trigger compaction. No args = auto (chunks first 30%, targets 60%). Pass line numbers to compact a specific range. Optional ratio (0.0–1.0) overrides the target size.
+- `COMPACT [start_line end_line [ratio]]` — trigger compaction. No args = auto (chunks first 70%, targets 60%). Pass line numbers to compact a specific range. Optional ratio (0.0–1.0) overrides the target size.
 - `UNCOMPACT <hash-or-ref>` — rehydrate a compacted blob ref inline in context. The ref is replaced with the original text.
 
 Every LLM response and tool result is stashed as a blob and its ref is
