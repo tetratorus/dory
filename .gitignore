@@ -1,0 +1,7 @@
+__pycache__/
+.DS_Store
+blobs/
+chats/
+agents/
+kimi-cli/
+opencode/
