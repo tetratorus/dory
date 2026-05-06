@@ -89,17 +89,17 @@ def _find_boundary(context):
     return idx + 1
 
 
-def identify_chunks(context, soul, mind, harness, memory, lt):
+def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 1: LLM identifies conceptual chunks in context. Returns list of {start, end} line numbers."""
+    segment_text = open("SEGMENT.md").read()
     numbered = _numbered(context)
     resp = llm(
-        f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n"
+        f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
-        "Below is the agent's context with numbered lines. Identify the conceptual chunks — "
-        "logical units of work (e.g. reading a file, debugging, a conversation topic, a task). "
+        f"<instructions>\n{segment_text}\n</instructions>\n\n"
+        "Below is the agent's context with numbered lines. Identify the conceptual chunks.\n"
         "Output JSONL, one line per chunk: {\"start\": <first_line>, \"end\": <last_line>}\n"
-        "Chunks must not overlap. Every line should belong to at most one chunk. "
         "Output ONLY the JSONL lines, nothing else.\n\n"
         f"{numbered}"
     )
@@ -120,20 +120,15 @@ def identify_chunks(context, soul, mind, harness, memory, lt):
     return chunks
 
 
-def compact_chunk(chunk_text, soul, mind, harness, memory, lt):
+def compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 2: compact a single chunk. Returns (compacted_text, relevance 1-10)."""
+    summarise_text = open("SUMMARISE.md").read()
     resp = llm(
-        f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n"
+        f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
-        "Compact the following chunk of agent context. You may:\n"
-        "  - summarize in prose\n"
-        "  - keep important passages verbatim\n"
-        "  - keep existing ±<hash=... gist=...>± refs where they still matter\n\n"
-        "After your compacted text, on the last two lines output exactly:\n"
-        "GIST: <short description of what this chunk was about, max 80 chars>\n"
-        "RELEVANCE: <N>\n"
-        "where N is 1-10 (1 = completely stale, 10 = actively needed).\n\n"
+        f"<instructions>\n{summarise_text}\n</instructions>\n\n"
+        "Compact the following chunk of agent context.\n\n"
         f"{chunk_text}"
     )
     # strip reasoning if present
@@ -162,30 +157,37 @@ def compact_chunk(chunk_text, soul, mind, harness, memory, lt):
     return compacted, relevance
 
 
-def compact(context, soul, mind, harness, memory, lt):
+def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
+            force_start=None, force_end=None, target_ratio=None):
     """Chunked compaction: identify → boundary cutoff → parallel compact → selective swap-in."""
     original_len = len(context)
-    target_len = int(original_len * COMPACT_TARGET)
+    ratio = target_ratio or COMPACT_TARGET
+    target_len = int(original_len * ratio)
     context_lines = context.splitlines()
 
-    # Phase 1: identify chunks
-    chunks = identify_chunks(context, soul, mind, harness, memory, lt)
-    if not chunks:
-        life("compact: no chunks identified, skipping")
-        return context
+    if force_start is not None and force_end is not None:
+        # agent specified exact line range — skip chunk identification and boundary
+        eligible = [{"start": force_start, "end": force_end}]
+        life(f"compact: agent-specified range lines {force_start}-{force_end}")
+    else:
+        # Phase 1: identify chunks
+        chunks = identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, lt)
+        if not chunks:
+            life("compact: no chunks identified, skipping")
+            return context
 
-    # Boundary cutoff: only compact chunks in the first 30%
-    boundary = _find_boundary(context)
-    # convert char boundary to line number
-    char_count = 0
-    boundary_line = len(context_lines)
-    for i, ln in enumerate(context_lines):
-        char_count += len(ln) + 1
-        if char_count >= boundary:
-            boundary_line = i + 1
-            break
+        # Boundary cutoff: only compact chunks in the first 30%
+        boundary = _find_boundary(context)
+        # convert char boundary to line number
+        char_count = 0
+        boundary_line = len(context_lines)
+        for i, ln in enumerate(context_lines):
+            char_count += len(ln) + 1
+            if char_count >= boundary:
+                boundary_line = i + 1
+                break
 
-    eligible = [c for c in chunks if c["end"] <= boundary_line]
+        eligible = [c for c in chunks if c["end"] <= boundary_line]
     if not eligible:
         life("compact: no chunks before boundary, skipping")
         return context
@@ -197,7 +199,7 @@ def compact(context, soul, mind, harness, memory, lt):
 
     def _do_compact(idx, chunk):
         chunk_text = "\n".join(context_lines[chunk["start"] - 1:chunk["end"]])
-        compacted, relevance = compact_chunk(chunk_text, soul, mind, harness, memory, lt)
+        compacted, relevance = compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory, lt)
         results[idx] = (compacted, relevance, chunk_text)
 
     threads = []
@@ -299,7 +301,7 @@ def run_tool(name, args):
         return _read_lines(path, rest)
     if name == "WRITE_FILE":
         path, _, content = a.partition("\n")
-        if path.strip() in ("SOUL.md", "MIND.md"):
+        if path.strip() == "SOUL.md":
             return f"error: {path.strip()} is immutable"
         open(path.strip(), "w").write(content)
         return f"wrote {path.strip()} ({len(content)} chars)"
@@ -308,7 +310,7 @@ def run_tool(name, args):
         if len(parts) != 3:
             return "error: EDIT_FILE expects 'path\\n<<<\\nOLD\\n<<<\\nNEW'"
         path, old, new = parts[0].strip(), parts[1], parts[2]
-        if path in ("SOUL.md", "MIND.md"):
+        if path == "SOUL.md":
             return f"error: {path} is immutable"
         text = open(path).read()
         if text.count(old) != 1:
@@ -330,7 +332,7 @@ def run_tool(name, args):
             f.write(f"[AGENT:{SELF} {now()}] {msg}\n")
         return f"sent to {chat_id}"
     if name == "COMPACT":
-        return "__COMPACT__"
+        return f"__COMPACT__:{a}"
     if name == "UNCOMPACT":
         m = REF_RE.search(a)
         h = m.group(1) if m else a.strip()
@@ -395,6 +397,8 @@ def main():
         open(MEMORY_PATH, "w").write("# Memory\n\nLearned preferences, strategies, and notes. Edit with EDIT_FILE.\n")
     soul = open("SOUL.md").read().replace("<self>", SELF)
     harness = open(__file__).read()
+    _, segment_ref = stash(open("SEGMENT.md").read(), gist="segment instructions")
+    _, summarise_ref = stash(open("SUMMARISE.md").read(), gist="summarise instructions")
     if resumed:
         ctx_path = f"{SELF_DIR}/context.md"
         context = open(ctx_path).read() if os.path.exists(ctx_path) else ""
@@ -425,10 +429,9 @@ def main():
         life(f"turn {turn} inbound {inbound_ref}")
         context += f"\n{inbound}\n"
         while True:
-            mind = open("MIND.md").read().replace("<self>", SELF)
             memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
             lt = life_tail()
-            resp = llm(f"<soul>\n{soul}\n</soul>\n\n<mind>\n{mind}\n</mind>\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+            resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
             _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
             life(f"turn {turn} resp {resp_ref}")
             context += f"\n{resp}\n"
@@ -446,9 +449,19 @@ def main():
             finally:
                 signal.alarm(0)
                 signal.signal(signal.SIGALRM, prev)
-            if result == "__COMPACT__":
-                life(f"turn {turn} agent-triggered compact")
-                context = compact(context, soul, mind, harness, memory, lt)
+            if result.startswith("__COMPACT__:"):
+                compact_args = result.split(":", 1)[1].strip()
+                # parse optional: start end [ratio]
+                compact_start = compact_end = compact_ratio = None
+                if compact_args:
+                    parts = compact_args.split()
+                    if len(parts) >= 2:
+                        compact_start, compact_end = int(parts[0]), int(parts[1])
+                    if len(parts) >= 3:
+                        compact_ratio = float(parts[2])
+                life(f"turn {turn} agent-triggered compact start={compact_start} end={compact_end} ratio={compact_ratio}")
+                context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
+                                  force_start=compact_start, force_end=compact_end, target_ratio=compact_ratio)
             elif result.startswith("__UNCOMPACT__:"):
                 _, h, body = result.split(":", 2)
                 ref_pattern = f"±<hash={h} gist="
@@ -467,7 +480,7 @@ def main():
                 else:
                     context += f"\n[{name}] {result_ref}\n"
             if len(context) > CONTEXT_LIMIT and not _compacting:
-                _start_background_compact(context, soul, mind, harness, memory, lt)
+                _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt)
             # check if background compaction finished
             compacted = _collect_background_compact(context)
             if compacted is not None:
@@ -479,7 +492,7 @@ def main():
 _compact_result = None  # (snapshot_len, compacted_text) when background compact finishes
 
 
-def _start_background_compact(context, soul, mind, harness, memory, lt):
+def _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt):
     global _compacting
     _compacting = True
     snapshot_len = len(context)
@@ -487,7 +500,7 @@ def _start_background_compact(context, soul, mind, harness, memory, lt):
     def _run():
         global _compact_result, _compacting
         try:
-            result = compact(context, soul, mind, harness, memory, lt)
+            result = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt)
             _compact_result = (snapshot_len, result)
         except Exception as e:
             life(f"background compact error: {e}")

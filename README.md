@@ -1,6 +1,6 @@
 # Dory
 
-Minimal blob-memory agent. One file, two markdown seeds, one folder.
+Minimal blob-memory agent.
 
 > Named for the fish in *Finding Nemo* — the one with short-term
 > memory loss. Agents today are bad at forgetting, and worse at
@@ -16,7 +16,8 @@ Minimal blob-memory agent. One file, two markdown seeds, one folder.
 ```
 agent.py             — the loop
 SOUL.md              — purpose + tool format (immutable)
-MIND.md              — memory-management strategy (immutable)
+SEGMENT.md           — chunking instructions for compactor (agent-editable)
+SUMMARISE.md         — summarisation instructions for compactor (agent-editable)
 blobs/               — content-addressed blob store (shared)
 chats/<id>.md        — chat rooms (one file per room, append-only)
 agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
@@ -28,19 +29,21 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
 
 ## Design
 
-- **SOUL / MIND / LIFE / MEMORY.** SOUL is the agent's purpose
+- **SOUL / LIFE / MEMORY.** SOUL is the agent's purpose
   (prepended every turn, immutable — spawn a new agent for a new SOUL).
-  MIND is its memory-management strategy (loaded every turn, also
-  immutable). LIFE is the append-only event log of tool calls and
+  LIFE is the append-only event log of tool calls and
   compactions, per-identity; the last 50 lines are injected each turn.
   MEMORY is the agent's own scratchpad — learned preferences and notes
   it edits with `EDIT_FILE`.
 
-- **Memory is a single string.** Each turn: call LLM with
-  `SOUL + MIND + harness + context + MEMORY + LIFE`, append the response
-  and the tool result back into context, repeat. Ordered for LLM prompt
-  caching — stable prefix first, append-only context next, volatile
-  tail last.
+- **SEGMENT / SUMMARISE.** Instructions for the compactor, stashed as
+  blob refs in the agent's prompt (so they don't bloat it). The agent
+  can UNCOMPACT or READ_FILE them, and even edit them to tune its own
+  compaction strategy.
+
+- **Prompt order.** Each turn: `SOUL + segment_ref + summarise_ref +
+  harness + context + MEMORY + LIFE`. Stable prefix first, append-only
+  context next, volatile tail last — optimised for LLM prompt caching.
 
 - **Blobs are the substrate.** Every LLM response and every tool result
   is stashed as a blob under `blobs/`; the ref is appended to `LIFE.md`.
@@ -52,7 +55,7 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
 - **Chunked compaction.** When context exceeds the limit, compaction
   runs in the background. Phase 1: an LLM call identifies conceptual
   chunks in the first 30% of context. Phase 2: each chunk is compacted
-  in parallel — the compactor sees the full agent state (soul, mind,
+  in parallel — the compactor sees the full agent state (soul,
   harness, memory, life) and returns a summary, a relevance score
   (1–10), and a gist. Chunks are swapped in from least to most relevant
   until context shrinks to 60% of its current size. The recent 70% of
