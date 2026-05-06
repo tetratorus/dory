@@ -416,77 +416,81 @@ def main():
         life(f"boot self={SELF}")
     turn = last_turn_number()
     last_turn_end = time.time()
+    tool_called = False
     while True:
+        # check for inbound every iteration
         inbound = tail_chats()
-        if not inbound:
+        if inbound:
+            context += f"\n{inbound}\n"
+            life(f"inbound: {inbound[:80]}")
+        elif not tool_called:
+            # idle — wait for messages or heartbeat
             if time.time() - last_turn_end >= HEARTBEAT_INTERVAL:
-                inbound = "<heartbeat/>"
+                context += "\n<heartbeat/>\n"
+                life("heartbeat")
             else:
                 time.sleep(1)
                 continue
+        # every LLM call is a turn
         turn += 1
-        _, inbound_ref = stash(inbound, gist=f"turn {turn} inbound: {inbound[:80]}")
-        life(f"turn {turn} inbound {inbound_ref}")
-        context += f"\n{inbound}\n"
-        while True:
-            memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
-            lt = life_tail()
-            resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
-            _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
-            life(f"turn {turn} resp {resp_ref}")
-            context += f"\n{resp}\n"
-            m = TOOL_RE.search(resp)
-            if not m:
-                break
-            name, args = m.group(1), m.group(2)
-            def _timeout_handler(*_): raise TimeoutError("tool timed out")
-            try:
-                prev = signal.signal(signal.SIGALRM, _timeout_handler)
-                signal.alarm(TOOL_TIMEOUT)
-                result = run_tool(name, args)
-            except Exception as e:
-                result = f"error: {e}"
-            finally:
-                signal.alarm(0)
-                signal.signal(signal.SIGALRM, prev)
-            if result.startswith("__COMPACT__:"):
-                compact_args = result.split(":", 1)[1].strip()
-                # parse optional: start end [ratio]
-                compact_start = compact_end = compact_ratio = None
-                if compact_args:
-                    parts = compact_args.split()
-                    if len(parts) >= 2:
-                        compact_start, compact_end = int(parts[0]), int(parts[1])
-                    if len(parts) >= 3:
-                        compact_ratio = float(parts[2])
-                life(f"turn {turn} agent-triggered compact start={compact_start} end={compact_end} ratio={compact_ratio}")
-                context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
-                                  force_start=compact_start, force_end=compact_end, target_ratio=compact_ratio)
-            elif result.startswith("__UNCOMPACT__:"):
-                _, h, body = result.split(":", 2)
-                ref_pattern = f"±<hash={h} gist="
-                found = False
-                for m in REF_RE.finditer(context):
-                    if m.group(1) == h:
-                        context = context[:m.start()] + body + context[m.end():]
-                        found = True
-                        break
-                life(f"turn {turn} uncompact {h} {'ok' if found else 'ref not in context'}")
-            else:
-                _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
-                life(f"turn {turn} tool {name} result {result_ref}")
-                if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
-                    context += f"\n[{name}] {result}\n"
-                else:
-                    context += f"\n[{name}] {result_ref}\n"
-            if len(context) > CONTEXT_LIMIT and not _compacting:
-                _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt)
-            # check if background compaction finished
-            compacted = _collect_background_compact(context)
-            if compacted is not None:
-                context = compacted
+        memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
+        lt = life_tail()
+        resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+        _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
+        life(f"turn {turn} resp {resp_ref}")
+        context += f"\n{resp}\n"
+        m = TOOL_RE.search(resp)
+        if not m:
+            tool_called = False
+            last_turn_end = time.time()
             open(f"{SELF_DIR}/context.md", "w").write(context)
-        last_turn_end = time.time()
+            continue
+        tool_called = True
+        name, args = m.group(1), m.group(2)
+        def _timeout_handler(*_): raise TimeoutError("tool timed out")
+        try:
+            prev = signal.signal(signal.SIGALRM, _timeout_handler)
+            signal.alarm(TOOL_TIMEOUT)
+            result = run_tool(name, args)
+        except Exception as e:
+            result = f"error: {e}"
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, prev)
+        if result.startswith("__COMPACT__:"):
+            compact_args = result.split(":", 1)[1].strip()
+            compact_start = compact_end = compact_ratio = None
+            if compact_args:
+                parts = compact_args.split()
+                if len(parts) >= 2:
+                    compact_start, compact_end = int(parts[0]), int(parts[1])
+                if len(parts) >= 3:
+                    compact_ratio = float(parts[2])
+            life(f"turn {turn} agent-triggered compact start={compact_start} end={compact_end} ratio={compact_ratio}")
+            context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
+                              force_start=compact_start, force_end=compact_end, target_ratio=compact_ratio)
+        elif result.startswith("__UNCOMPACT__:"):
+            _, h, body = result.split(":", 2)
+            found = False
+            for m in REF_RE.finditer(context):
+                if m.group(1) == h:
+                    context = context[:m.start()] + body + context[m.end():]
+                    found = True
+                    break
+            life(f"turn {turn} uncompact {h} {'ok' if found else 'ref not in context'}")
+        else:
+            _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
+            life(f"turn {turn} tool {name} result {result_ref}")
+            if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
+                context += f"\n[{name}] {result}\n"
+            else:
+                context += f"\n[{name}] {result_ref}\n"
+        if len(context) > CONTEXT_LIMIT and not _compacting:
+            _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt)
+        compacted = _collect_background_compact(context)
+        if compacted is not None:
+            context = compacted
+        open(f"{SELF_DIR}/context.md", "w").write(context)
 
 
 _compact_result = None  # (snapshot_len, compacted_text) when background compact finishes
