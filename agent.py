@@ -339,8 +339,6 @@ def run_tool(name, args):
         except FileNotFoundError:
             return f"error: blob {h} not found"
         return f"__UNCOMPACT__:{h}:{body}"
-    if name == "END":
-        return "error: END is not available. Use SAY to communicate, then wait for new messages."
     return f"unknown tool: {name}"
 
 
