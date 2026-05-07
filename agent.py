@@ -449,7 +449,9 @@ def main():
         # all tools get their result into context
         gist_text = result[:100] + "…" + result[-100:] if len(result) > 201 else result  # 100 + 1 (…) + 100
         _, result_ref = stash(result, gist=f"turn {turn} {name}: {gist_text}")
-        life(f"turn {turn} tool {name} result {result_ref}")
+        args_clean = args.strip().replace("\n", " ")
+        args_short = args_clean[:100] + "…" + args_clean[-100:] if len(args_clean) > 201 else args_clean  # 100 + 1 (…) + 100
+        life(f"turn {turn} {name} `{args_short}` result {result_ref}")
         if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
             context += f"\n[{name}] {result}\n"
         else:
