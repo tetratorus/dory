@@ -16,9 +16,7 @@ HEARTBEAT_INTERVAL = 60
 VERBOSE = "--verbose" in sys.argv
 
 REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')
-FULL_REF_RE = re.compile(r'±<hash=\w+ gist=[^>]*>±')
 TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)
-STASH_RE = re.compile(r'\[STASH gist="([^"]*)"\](.*?)\[/STASH\]', re.DOTALL)
 
 os.makedirs(BLOB_DIR, exist_ok=True)
 os.makedirs(CHATS_DIR, exist_ok=True)
@@ -57,15 +55,17 @@ def blob_body(h):
     return text.split("\n---\n", 1)[1] if "\n---\n" in text else text
 
 
-def llm(prompt):
+def llm(prompt, *, strip_reasoning):
     msg = litellm.completion(
         model=MODEL,
         api_base=API_BASE,
         api_key=os.environ["DEEPSEEK_API_KEY"],
         messages=[{"role": "user", "content": prompt}],
     ).choices[0].message
-    reasoning = getattr(msg, "reasoning_content", None) or ""
-    return f"<reasoning>\n{reasoning}\n</reasoning>\n{msg.content}" if reasoning else msg.content
+    r = getattr(msg, "reasoning_content", None) or ""
+    if not strip_reasoning and r:
+        return f"<reasoning>\n{r}\n</reasoning>\n{msg.content}"
+    return msg.content
 
 
 COMPACT_BOUNDARY = 0.66   # only touch the first 2/3 of context
@@ -74,38 +74,22 @@ COMPACT_RATIO = 0.50      # compress eligible chunks to 50% of their size
 _compacting = False
 
 
-def _numbered(text):
-    """Add line numbers to text for the chunk identifier."""
-    return "\n".join(f"{i+1}: {ln}" for i, ln in enumerate(text.splitlines()))
-
-
-def _find_boundary(context):
-    """Find the compaction boundary: 2/3 mark snapped forward to nearest turn boundary."""
-    mark = int(len(context) * COMPACT_BOUNDARY)
-    # snap forward to next newline that starts a turn-like pattern
-    idx = context.find("\n", mark)
-    if idx == -1:
-        return mark
-    return idx + 1
-
-
 def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 1: LLM identifies conceptual chunks in context. Returns list of {start, end} line numbers."""
-    segment_text = open("SEGMENT.md").read()
-    numbered = _numbered(context)
+    segment_instructions = open("SEGMENT.md").read()
+    # add line numbers so the chunk identifier can reference them
+    numbered = "\n".join(f"{i+1}: {ln}" for i, ln in enumerate(context.splitlines()))
     resp = llm(
         f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
-        f"<instructions>\n{segment_text}\n</instructions>\n\n"
+        f"<instructions>\n{segment_instructions}\n</instructions>\n\n"
         "Below is the agent's context with numbered lines. Identify the conceptual chunks.\n"
         "Output JSONL, one line per chunk: {\"start\": <first_line>, \"end\": <last_line>}\n"
         "Output ONLY the JSONL lines, nothing else.\n\n"
-        f"{numbered}"
+        f"{numbered}",
+        strip_reasoning=True,
     )
-    # strip reasoning if present
-    if "<reasoning>" in resp:
-        resp = resp.split("</reasoning>", 1)[-1].strip()
     chunks = []
     for line in resp.strip().splitlines():
         line = line.strip()
@@ -122,18 +106,16 @@ def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, 
 
 def compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 2: compact a single chunk. Returns (compacted_text, relevance 1-10)."""
-    summarise_text = open("SUMMARISE.md").read()
+    summarise_instructions = open("SUMMARISE.md").read()
     resp = llm(
         f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
-        f"<instructions>\n{summarise_text}\n</instructions>\n\n"
+        f"<instructions>\n{summarise_instructions}\n</instructions>\n\n"
         "Compact the following chunk of agent context.\n\n"
-        f"{chunk_text}"
+        f"{chunk_text}",
+        strip_reasoning=True,
     )
-    # strip reasoning if present
-    if "<reasoning>" in resp:
-        resp = resp.split("</reasoning>", 1)[-1].strip()
     # parse gist and relevance from last lines
     lines = resp.strip().splitlines()
     relevance = 5
@@ -176,7 +158,7 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             return context
 
         # Boundary cutoff: only compact chunks in the first 2/3
-        boundary = _find_boundary(context)
+        boundary = context.find("\n", int(len(context) * COMPACT_BOUNDARY)) + 1
         # convert char boundary to line number
         char_count = 0
         boundary_line = len(context_lines)
@@ -280,12 +262,9 @@ def life_tail():
 
 
 def last_turn_number():
-    try:
-        text = open(LIFE_PATH).read()
-        matches = re.findall(r'turn (\d+)', text)
-        return max(int(m) for m in matches) if matches else 0
-    except FileNotFoundError:
-        return 0
+    try: matches = re.findall(r'turn (\d+)', open(LIFE_PATH).read())
+    except FileNotFoundError: return 0
+    return max(int(m) for m in matches) if matches else 0
 
 
 def run_tool(name, args):
@@ -335,16 +314,6 @@ def run_tool(name, args):
         with open(path, "a") as f:
             f.write(f"[AGENT:{SELF} {now()}] {msg}\n")
         return f"sent to {chat_id}"
-    if name == "COMPACT":
-        return f"__COMPACT__:{a}"
-    if name == "UNCOMPACT":
-        m = REF_RE.search(a)
-        h = m.group(1) if m else a.strip()
-        try:
-            body = blob_body(h)
-        except FileNotFoundError:
-            return f"error: blob {h} not found"
-        return f"__UNCOMPACT__:{h}:{body}"
     return f"unknown tool: {name}"
 
 
@@ -439,7 +408,7 @@ def main():
         turn += 1
         memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
         lt = life_tail()
-        resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+        resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>", strip_reasoning=False)
         _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
         life(f"turn {turn} resp {resp_ref}")
         context += f"\n{resp}\n"
@@ -455,40 +424,38 @@ def main():
         try:
             prev = signal.signal(signal.SIGALRM, _timeout_handler)
             signal.alarm(TOOL_TIMEOUT)
-            result = run_tool(name, args)
+            if name == "COMPACT":
+                parts = args.split()
+                kw = {}
+                if len(parts) >= 2: kw.update(force_start=int(parts[0]), force_end=int(parts[1]))
+                if len(parts) >= 3: kw["target_ratio"] = float(parts[2])
+                context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt, **kw)
+                result = f"compacted {len(context)}ch"
+            elif name == "UNCOMPACT":
+                ref_m = REF_RE.search(args)
+                h = ref_m.group(1) if ref_m else args.strip()
+                body = blob_body(h)
+                found = False
+                for cm in REF_RE.finditer(context):
+                    if cm.group(1) == h:
+                        context = context[:cm.start()] + body + context[cm.end():]
+                        found = True
+                        break
+                result = f"uncompacted {h}" if found else f"ref {h} not in context"
+            else:
+                result = run_tool(name, args)
         except Exception as e:
             result = f"error: {e}"
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, prev)
-        if result.startswith("__COMPACT__:"):
-            compact_args = result.split(":", 1)[1].strip()
-            compact_start = compact_end = compact_ratio = None
-            if compact_args:
-                parts = compact_args.split()
-                if len(parts) >= 2:
-                    compact_start, compact_end = int(parts[0]), int(parts[1])
-                if len(parts) >= 3:
-                    compact_ratio = float(parts[2])
-            life(f"turn {turn} agent-triggered compact start={compact_start} end={compact_end} ratio={compact_ratio}")
-            context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
-                              force_start=compact_start, force_end=compact_end, target_ratio=compact_ratio)
-        elif result.startswith("__UNCOMPACT__:"):
-            _, h, body = result.split(":", 2)
-            found = False
-            for m in REF_RE.finditer(context):
-                if m.group(1) == h:
-                    context = context[:m.start()] + body + context[m.end():]
-                    found = True
-                    break
-            life(f"turn {turn} uncompact {h} {'ok' if found else 'ref not in context'}")
+        # all tools get their result into context
+        _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
+        life(f"turn {turn} tool {name} result {result_ref}")
+        if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
+            context += f"\n[{name}] {result}\n"
         else:
-            _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
-            life(f"turn {turn} tool {name} result {result_ref}")
-            if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
-                context += f"\n[{name}] {result}\n"
-            else:
-                context += f"\n[{name}] {result_ref}\n"
+            context += f"\n[{name}] {result_ref}\n"
         if len(context) > CONTEXT_LIMIT and not _compacting:
             _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt)
         compacted = _collect_background_compact(context)
