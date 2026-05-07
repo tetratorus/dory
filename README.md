@@ -10,8 +10,8 @@ Minimal agent with forgetting (500 lines).
 > trip to Japan and you're picking a seat on the flight, you don't
 > need sushi restaurants in your head — and later, when you're
 > planning meals, you can rehydrate that context on demand. Dory does
-> the same: old turns blur into blob refs, out of the way but
-> reachable.
+> the same: old context gets compacted — details fade but the gist
+> remains, and the original is always one UNCOMPACT away.
 
 ```
 agent.py             — the loop
