@@ -391,7 +391,8 @@ def main():
         inbound = tail_chats()
         if inbound:
             context += f"\n{inbound}\n"
-            life(f"inbound: {inbound[:80]}")
+            inbound_short = inbound[:100] + "…" + inbound[-100:] if len(inbound) > 201 else inbound  # 100 + 1 (…) + 100
+            life(f"inbound: {inbound_short}")
         elif not tool_called:
             # idle — wait for messages or heartbeat
             if time.time() - last_turn_end >= HEARTBEAT_INTERVAL:
