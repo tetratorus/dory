@@ -1,8 +1,8 @@
 # Dory
 
-Minimal blob-memory agent.
+Minimal agent with forgetting (500 lines).
 
-> Named for the fish in *Finding Nemo* — the one with short-term
+> Named after the forgetful fish in *Finding Nemo*. The one with short-term
 > memory loss. Agents today are bad at forgetting, and worse at
 > remembering that they forgot. Forgetting is a *good* thing actually.
 > Evolution didn't select for photographic memory in humans for a
