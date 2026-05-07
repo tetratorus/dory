@@ -49,7 +49,7 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   Blobs are content-addressed (filename = sha256 prefix of the blob)
   and have a tiny frontmatter: `at`, `gist`, `parent`. Live memory
   holds content inline for free access; older content may only appear
-  as a `±<hash=... gist=...>±` reference after compaction.
+  as a `◱hash=... gist=...◲` reference after compaction.
 
 - **Chunked compaction.** When context exceeds the limit, compaction
   runs in the background. Phase 1: an LLM call identifies conceptual

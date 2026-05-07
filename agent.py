@@ -15,12 +15,22 @@ MEMORY_LIMIT = 10000
 HEARTBEAT_INTERVAL = 60
 VERBOSE = "--verbose" in sys.argv
 
-REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')   # matches blob refs in context
+REF_RE = re.compile(r'◱hash=(\w+) gist=[^◲]*◲')   # matches blob refs in context
+# escaping: ◱◲ = structure (ref delimiters), ◰◳ = escape wrapper (like HTML & ;)
+# ◰➀◳=◰  ◰➁◳=◳  ◰➂◳=◱  ◰➃◳=◲
+_ESC = {'➀': '◰', '➁': '◳', '➂': '◱', '➃': '◲'}
+_RESC = {v: k for k, v in _ESC.items()}
+
+def escape_refs(text):
+    """Escape structural chars so they won't be parsed as live refs. Single-pass to avoid cascade."""
+    return re.sub(r'[◰◳◱◲]', lambda m: '◰' + _RESC[m.group()] + '◳', text)
+
+def unescape_refs(text):
+    """Reverse escape_refs. Single-pass regex to avoid ordering issues."""
+    return re.sub(r'◰([➀➁➂➃])◳', lambda m: _ESC[m.group(1)], text)
 TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)  # matches tool calls in LLM responses
 
-os.makedirs(BLOB_DIR, exist_ok=True)
-os.makedirs(CHATS_DIR, exist_ok=True)
-os.makedirs(AGENTS_DIR, exist_ok=True)
+for d in (BLOB_DIR, CHATS_DIR, AGENTS_DIR): os.makedirs(d, exist_ok=True)
 
 SELF = None      # agent identity — hash of (SOUL + boot timestamp), set in main()
 SELF_DIR = None  # agents/<SELF>/
@@ -28,10 +38,8 @@ LIFE_PATH = None # agents/<SELF>/LIFE.md
 MEMORY_PATH = None   # agents/<SELF>/MEMORY.md (per-agent working memory)
 tail_offsets = {}  # chat_id -> last byte offset read
 
-
 def now():
     return time.strftime("%Y%m%dT%H%M%S")
-
 
 def life(event):
     line = f"[{now()}] {event}"
@@ -40,22 +48,19 @@ def life(event):
     if VERBOSE:
         print(line, flush=True)
 
-
 def stash(content, gist="", refs=()):
     """Write content to a blob file, return (hash, ref_string)."""
     refs_line = " ".join(refs)
     body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\n---\n{content}"
     h = hashlib.sha256(body.encode()).hexdigest()[:12]
     open(f"{BLOB_DIR}/{h}", "w").write(body)
-    safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:101]
-    return h, f"±<hash={h} gist={safe}>±"
-
+    safe = escape_refs(gist.replace("\n", " "))[:101]
+    return h, f"◱hash={h} gist={safe}◲"
 
 def blob_body(h):
     """Return blob content (everything after the frontmatter)."""
     text = open(f"{BLOB_DIR}/{h}").read()
     return text.split("\n---\n", 1)[1] if "\n---\n" in text else text
-
 
 def llm(prompt, *, strip_reasoning):
     msg = litellm.completion(
@@ -69,12 +74,10 @@ def llm(prompt, *, strip_reasoning):
         return f"<reasoning>\n{r}\n</reasoning>\n{msg.content}"
     return msg.content
 
-
 COMPACT_BOUNDARY = 0.66   # only touch the first 2/3 of context
 COMPACT_RATIO = 0.50      # compress eligible chunks to 50% of their size
 
 _compacting = False
-
 
 def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 1: LLM identifies conceptual chunks in context. Returns list of {start, end} line numbers."""
@@ -104,7 +107,6 @@ def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, 
         except (json.JSONDecodeError, ValueError):
             continue
     return chunks
-
 
 def compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 2: compact a single chunk. Returns (compacted_text, relevance 1-10)."""
@@ -139,7 +141,6 @@ def compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory,
     if parent_ref not in compacted:
         compacted = f"{parent_ref}\n{compacted}"
     return compacted, relevance
-
 
 def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
             force_start=None, force_end=None, target_ratio=None):
@@ -193,8 +194,7 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
     for t in threads:
         t.join()
 
-    # Phase 3: selective swap-in by relevance
-    # sort by relevance ascending (least relevant first)
+    # Phase 3: selective swap-in — sort by relevance ascending (least relevant first)
     sorted_indices = sorted(results.keys(), key=lambda i: results[i][1])
 
     # target: compress eligible content to ratio of its original size
@@ -236,7 +236,6 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
     life(f"compact: {original_len}ch->{len(result)}ch ({actual_ratio:.0%}), swapped {len(swap_set)} chunks")
     return result
 
-
 def _read_lines(path, rest):
     content = open(path).read()
     lines = content.splitlines()
@@ -248,7 +247,6 @@ def _read_lines(path, rest):
         selected.append(f"... ({len(lines)} lines total, showing {offset}:{offset + limit})")
     return "\n".join(selected)
 
-
 def life_tail():
     try:
         lines = open(LIFE_PATH).read().splitlines()
@@ -256,12 +254,10 @@ def life_tail():
     except FileNotFoundError:
         return ""
 
-
 def last_turn_number():
     try: matches = re.findall(r'turn (\d+)', open(LIFE_PATH).read())
     except FileNotFoundError: return 0
     return max(int(m) for m in matches) if matches else 0
-
 
 def run_tool(name, args):
     a = args.strip()
@@ -312,7 +308,6 @@ def run_tool(name, args):
         return f"sent to {chat_id}"
     return f"unknown tool: {name}"
 
-
 def tail_chats():
     """Read new bytes from all subscribed chats, strip own lines, return tagged content."""
     blocks = []
@@ -339,7 +334,6 @@ def tail_chats():
         if lines:
             blocks.append(f"[chat:{chat_id}]\n" + "\n".join(lines))
     return "\n\n".join(blocks)
-
 
 def main():
     global SELF, SELF_DIR, LIFE_PATH, MEMORY_PATH
@@ -459,7 +453,7 @@ def main():
         args_short = args_clean[:50] + "…" + args_clean[-50:] if len(args_clean) > 101 else args_clean  # 50 + 1 (…) + 50
         life(f"turn {turn} {name} `{args_short}` result {result_ref}")
         if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
-            context += f"\n[{name}] {result}\n"
+            context += f"\n[{name}] {escape_refs(result)}\n"
         else:
             context += f"\n[{name}] {result_ref}\n"
         if len(context) > CONTEXT_LIMIT and not _compacting:
@@ -469,9 +463,7 @@ def main():
             context = compacted
         open(f"{SELF_DIR}/context.md", "w").write(context)
 
-
 _compact_result = None  # (snapshot_len, compacted_text) when background compact finishes
-
 
 def _start_background_compact(context, soul, segment_ref, summarise_ref, harness, memory, lt):
     global _compacting
@@ -491,7 +483,6 @@ def _start_background_compact(context, soul, segment_ref, summarise_ref, harness
     t = threading.Thread(target=_run, daemon=True)
     t.start()
 
-
 def _collect_background_compact(context):
     global _compact_result
     if _compact_result is None:
@@ -504,7 +495,6 @@ def _collect_background_compact(context):
     merge_ratio = len(result) / len(context) if context else 1
     life(f"background compact merged: {len(context)}ch->{len(result)}ch ({merge_ratio:.0%})")
     return result
-
 
 if __name__ == "__main__":
     main()

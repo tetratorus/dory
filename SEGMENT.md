@@ -22,6 +22,6 @@ activity. Examples:
   together even if they span many lines.
 - A single tool call and its result usually belong to the same chunk as
   the reasoning that preceded it.
-- Existing blob refs (±<hash=... gist=...>±) that sit on their own line
+- Existing blob refs (◱hash=... gist=...◲) that sit on their own line
   are already compacted — they can be a chunk of one line, or grouped
   with adjacent context.

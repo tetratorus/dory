@@ -19,7 +19,7 @@ Your entire response should contain a single tool call in this form:
 
 Available tools:
 
-- `READ_BLOB <hash-or-ref> [offset] [limit]` — read a blob (pass a short hash, or paste a `±<hash=... gist=...>±` reference). Optional offset and limit (line numbers) for large blobs.
+- `READ_BLOB <hash-or-ref> [offset] [limit]` — read a blob (pass a short hash, or paste a `◱hash=... gist=...◲` reference). Optional offset and limit (line numbers) for large blobs.
 - `READ_FILE <path> [offset] [limit]` — read a file. Optional offset and limit (line numbers) for large files.
 - `WRITE_FILE <path>\n<content>` — overwrite a file. First line is the path.
 - `EDIT_FILE <path>\n<<<\n<OLD>\n<<<\n<NEW>` — replace OLD with NEW in `path`. OLD must appear exactly once.
@@ -27,15 +27,17 @@ Available tools:
 - `BASH <cmd>` — run a shell command (60s timeout).
 - `SAY <chat_id> <message>` — append a `[AGENT:<self> <ts>] <message>` line to `chats/<chat_id>.md`. This is how you talk to users and other agents.
 - `COMPACT [start_line end_line [ratio]]` — trigger compaction. No args = auto (chunks first 2/3, compresses eligible to 50%). Pass line numbers to compact a specific range. Optional ratio (0.0–1.0) overrides the target size.
-- `UNCOMPACT <hash-or-ref>` — rehydrate a compacted blob ref inline in context. The ref is replaced with the original text.
+- `UNCOMPACT <hash-or-ref>` — rehydrate a compacted blob ref inline in context. The live ref (`◱...◲`) is replaced with the original text.
 
 Every LLM response and tool result is stashed as a blob and its ref is
 appended to `agents/<self>/LIFE.md` (the full transcript). In your live memory you
 see content inline; older content may appear only as
-`±<hash=... gist=...>±` references after compaction. Use `READ_BLOB`
+`◱hash=... gist=...◲` references after compaction. Use `READ_BLOB`
 to load any blob by hash.
 
-Blobs are text. Refs look like `±<hash=abc gist=...>±`.
+Blobs are text. Refs look like `◱hash=abc gist=...◲`.
+Escaped refs (data, not live) look like `◰➂◳hash=...◰➃◳` — the harness
+escapes refs in tool results so they don't get confused with live context.
 
 ## Chats
 

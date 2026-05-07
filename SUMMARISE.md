@@ -7,7 +7,7 @@ context, produce a shorter version.
 
 - Preserve tool outcomes, decisions, and anything still in progress.
 - Collapse repetitive reasoning into a single line.
-- Keep existing ±<hash=... gist=...>± refs where they still matter.
+- Keep existing ◱hash=... gist=...◲ refs where they still matter.
 - If a topic is finished and no longer referenced, compress aggressively.
 - Keep exact values (paths, hashes, error messages) that might be needed later.
 - Drop verbose tool output that can be re-read from disk.
