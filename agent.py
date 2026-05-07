@@ -11,7 +11,7 @@ RESULT_STASH_LIMIT = 2000
 TOOL_TIMEOUT = 60
 LIFE_TAIL = 50
 AGENTS_DIR = "agents"
-MEMORY_LIMIT = 4000
+MEMORY_LIMIT = 10000
 HEARTBEAT_INTERVAL = 60
 VERBOSE = "--verbose" in sys.argv
 
@@ -403,7 +403,12 @@ def main():
                 continue
         # every LLM call is a turn
         turn += 1
-        memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
+        memory_raw = open(MEMORY_PATH).read()
+        if len(memory_raw) > MEMORY_LIMIT:
+            half = MEMORY_LIMIT // 2
+            memory = memory_raw[:half] + "\n…\n" + memory_raw[-half:] + "\n[WARNING: MEMORY.md is over the limit and has been truncated. Make it smaller.]"
+        else:
+            memory = memory_raw
         lt = life_tail()
         resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>", strip_reasoning=False)
         gist_text = resp[:50] + "…" + resp[-50:] if len(resp) > 101 else resp  # 50 + 1 (…) + 50

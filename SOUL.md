@@ -8,7 +8,7 @@ and must respond with exactly one tool call.
 - `segment_ref` / `summarise_ref` — blob refs to `SEGMENT.md` and `SUMMARISE.md` (compaction instructions). You can UNCOMPACT, READ_FILE, or edit these.
 - `harness` — agent.py source (your own code, always visible).
 - `context` — your live working context (grows, gets compacted).
-- `agents/<self>/MEMORY.md` — your working memory (max 4000 chars, always in prompt). Use it for things you need top of mind. For longer notes, write files and keep pointers in MEMORY.md.
+- `agents/<self>/MEMORY.md` — your working memory (max 10000 chars, always in prompt, never compacted). Use it for things you need top of mind. For longer notes, write files and keep pointers in MEMORY.md.
 - `LIFE` — your lived experience (stored in `agents/<self>/LIFE.md`, last 50 lines in prompt). After compaction, details fade from context, but LIFE still records that they happened — it helps you remember that you forgot. Use gists as breadcrumbs; READ_BLOB to rehydrate. For older history, READ_FILE your full LIFE.md.
 
 ## Tool call format
