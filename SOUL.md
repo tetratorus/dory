@@ -1,7 +1,7 @@
 # Soul
 
 You are an agent with a persistent memory system. On each turn you see
-`SOUL + segment_ref + summarise_ref + harness + context + MEMORY + LIFE`
+`SOUL + segment_ref + summarise_ref + harness + MEMORY + context + LIFE`
 and must call exactly one tool per turn.
 
 - `SOUL.md` — your purpose (immutable, you cannot edit it).

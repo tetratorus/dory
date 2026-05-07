@@ -415,8 +415,8 @@ def main():
         lt = life_tail()
         prompt = (f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
                   f"<harness>\n{harness}\n</harness>\n\n"
-                  f"<context>\n{context}\n</context>\n\n"
-                  f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+                  f"<memory>\n{memory}\n</memory>\n\n"
+                  f"<context>\n{context}\n</context>\n\n<life>\n{lt}\n</life>")
         content, reasoning, tool_calls = llm(prompt, strip_reasoning=False, tools=TOOLS)
         # build resp text for context (reasoning + content, no tool markers)
         resp = ""
