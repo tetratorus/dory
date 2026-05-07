@@ -47,7 +47,7 @@ def stash(content, gist="", refs=()):
     body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\n---\n{content}"
     h = hashlib.sha256(body.encode()).hexdigest()[:12]
     open(f"{BLOB_DIR}/{h}", "w").write(body)
-    safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:80]
+    safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:201]
     return h, f"±<hash={h} gist={safe}>±"
 
 
@@ -405,7 +405,8 @@ def main():
         memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
         lt = life_tail()
         resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>", strip_reasoning=False)
-        _, resp_ref = stash(resp, gist=f"turn {turn} resp: {resp[:80]}")
+        gist_text = resp[:100] + "…" + resp[-100:] if len(resp) > 201 else resp  # 100 + 1 (…) + 100
+        _, resp_ref = stash(resp, gist=f"turn {turn} resp: {gist_text}")
         life(f"turn {turn} resp {resp_ref}")
         context += f"\n{resp}\n"
         m = TOOL_RE.search(resp)
@@ -446,7 +447,8 @@ def main():
             signal.alarm(0)
             signal.signal(signal.SIGALRM, prev)
         # all tools get their result into context
-        _, result_ref = stash(result, gist=f"turn {turn} {name}: {result[:80]}")
+        gist_text = result[:100] + "…" + result[-100:] if len(result) > 201 else result  # 100 + 1 (…) + 100
+        _, result_ref = stash(result, gist=f"turn {turn} {name}: {gist_text}")
         life(f"turn {turn} tool {name} result {result_ref}")
         if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
             context += f"\n[{name}] {result}\n"
