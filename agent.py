@@ -47,7 +47,7 @@ def stash(content, gist="", refs=()):
     body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\n---\n{content}"
     h = hashlib.sha256(body.encode()).hexdigest()[:12]
     open(f"{BLOB_DIR}/{h}", "w").write(body)
-    safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:201]
+    safe = gist.replace("\n", " ").replace(">", "").replace("±", "")[:101]
     return h, f"±<hash={h} gist={safe}>±"
 
 
@@ -391,7 +391,7 @@ def main():
         inbound = tail_chats()
         if inbound:
             context += f"\n{inbound}\n"
-            inbound_short = inbound[:100] + "…" + inbound[-100:] if len(inbound) > 201 else inbound  # 100 + 1 (…) + 100
+            inbound_short = inbound[:50] + "…" + inbound[-50:] if len(inbound) > 101 else inbound  # 50 + 1 (…) + 50
             life(f"inbound: {inbound_short}")
         elif not tool_called:
             # idle — wait for messages or heartbeat
@@ -406,7 +406,7 @@ def main():
         memory = open(MEMORY_PATH).read()[:MEMORY_LIMIT]
         lt = life_tail()
         resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>", strip_reasoning=False)
-        gist_text = resp[:100] + "…" + resp[-100:] if len(resp) > 201 else resp  # 100 + 1 (…) + 100
+        gist_text = resp[:50] + "…" + resp[-50:] if len(resp) > 101 else resp  # 50 + 1 (…) + 50
         _, resp_ref = stash(resp, gist=f"turn {turn} resp: {gist_text}")
         life(f"turn {turn} resp {resp_ref}")
         context += f"\n{resp}\n"
@@ -448,10 +448,10 @@ def main():
             signal.alarm(0)
             signal.signal(signal.SIGALRM, prev)
         # all tools get their result into context
-        gist_text = result[:100] + "…" + result[-100:] if len(result) > 201 else result  # 100 + 1 (…) + 100
+        gist_text = result[:50] + "…" + result[-50:] if len(result) > 101 else result  # 50 + 1 (…) + 50
         _, result_ref = stash(result, gist=f"turn {turn} {name}: {gist_text}")
         args_clean = args.strip().replace("\n", " ")
-        args_short = args_clean[:100] + "…" + args_clean[-100:] if len(args_clean) > 201 else args_clean  # 100 + 1 (…) + 100
+        args_short = args_clean[:50] + "…" + args_clean[-50:] if len(args_clean) > 101 else args_clean  # 50 + 1 (…) + 50
         life(f"turn {turn} {name} `{args_short}` result {result_ref}")
         if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
             context += f"\n[{name}] {result}\n"
