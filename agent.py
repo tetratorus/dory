@@ -28,7 +28,28 @@ def escape_refs(text):
 def unescape_refs(text):
     """Reverse escape_refs. Single-pass regex to avoid ordering issues."""
     return re.sub(r'◰([➀➁➂➃])◳', lambda m: _ESC[m.group(1)], text)
-TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)  # matches tool calls in LLM responses
+
+# native tool calling — tool definitions as JSON schemas
+TOOLS = [
+    {"type": "function", "function": {"name": "READ_BLOB", "description": "Read a blob by hash or ref. Optional offset/limit for large blobs.",
+        "parameters": {"type": "object", "properties": {"hash": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["hash"]}}},
+    {"type": "function", "function": {"name": "READ_FILE", "description": "Read a file. Optional offset/limit (line numbers) for large files.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["path"]}}},
+    {"type": "function", "function": {"name": "WRITE_FILE", "description": "Overwrite a file with new content.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "content": {"type": "string"}}, "required": ["path", "content"]}}},
+    {"type": "function", "function": {"name": "EDIT_FILE", "description": "Replace OLD with NEW in a file. OLD must appear exactly once.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}, "old": {"type": "string"}, "new": {"type": "string"}}, "required": ["path", "old", "new"]}}},
+    {"type": "function", "function": {"name": "LIST", "description": "List a directory (empty string = cwd).",
+        "parameters": {"type": "object", "properties": {"dir": {"type": "string", "default": ""}}, "required": []}}},
+    {"type": "function", "function": {"name": "BASH", "description": "Run a shell command (60s timeout).",
+        "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}, "required": ["cmd"]}}},
+    {"type": "function", "function": {"name": "SAY", "description": "Send a message to a chat room.",
+        "parameters": {"type": "object", "properties": {"chat_id": {"type": "string"}, "message": {"type": "string"}}, "required": ["chat_id", "message"]}}},
+    {"type": "function", "function": {"name": "COMPACT", "description": "Trigger compaction. Optional: start/end line numbers and ratio.",
+        "parameters": {"type": "object", "properties": {"start": {"type": "integer"}, "end": {"type": "integer"}, "ratio": {"type": "number"}}, "required": []}}},
+    {"type": "function", "function": {"name": "UNCOMPACT", "description": "Rehydrate a compacted blob ref inline in context.",
+        "parameters": {"type": "object", "properties": {"hash": {"type": "string"}}, "required": ["hash"]}}},
+]
 
 for d in (BLOB_DIR, CHATS_DIR, AGENTS_DIR): os.makedirs(d, exist_ok=True)
 
@@ -62,17 +83,19 @@ def blob_body(h):
     text = open(f"{BLOB_DIR}/{h}").read()
     return text.split("\n---\n", 1)[1] if "\n---\n" in text else text
 
-def llm(prompt, *, strip_reasoning):
-    msg = litellm.completion(
-        model=MODEL,
-        api_base=API_BASE,
-        api_key=os.environ["DEEPSEEK_API_KEY"],
-        messages=[{"role": "user", "content": prompt}],
-    ).choices[0].message
-    r = getattr(msg, "reasoning_content", None) or ""
-    if not strip_reasoning and r:
-        return f"<reasoning>\n{r}\n</reasoning>\n{msg.content}"
-    return msg.content
+def llm(prompt, *, strip_reasoning, tools=None):
+    """Call LLM. Returns (content, reasoning, tool_calls). Compaction calls pass tools=None."""
+    kwargs = dict(model=MODEL, api_base=API_BASE, api_key=os.environ["DEEPSEEK_API_KEY"],
+                  messages=[{"role": "user", "content": prompt}])
+    if tools:
+        kwargs["tools"] = tools
+    msg = litellm.completion(**kwargs).choices[0].message
+    reasoning = getattr(msg, "reasoning_content", None) or ""
+    content = msg.content or ""
+    tc = msg.tool_calls if hasattr(msg, "tool_calls") else None
+    if strip_reasoning:
+        return content, "", None
+    return content, reasoning, tc
 
 COMPACT_BOUNDARY = 0.66   # only touch the first 2/3 of context
 COMPACT_RATIO = 0.50      # compress eligible chunks to 50% of their size
@@ -84,7 +107,7 @@ def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, 
     segment_instructions = open("SEGMENT.md").read()
     # add line numbers so the chunk identifier can reference them
     numbered = "\n".join(f"{i+1}: {ln}" for i, ln in enumerate(context.splitlines()))
-    resp = llm(
+    resp, _, _ = llm(
         f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
@@ -111,7 +134,7 @@ def identify_chunks(context, soul, segment_ref, summarise_ref, harness, memory, 
 def compact_chunk(chunk_text, soul, segment_ref, summarise_ref, harness, memory, lt):
     """Phase 2: compact a single chunk. Returns (compacted_text, relevance 1-10)."""
     summarise_instructions = open("SUMMARISE.md").read()
-    resp = llm(
+    resp, _, _ = llm(
         f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
         f"<harness>\n{harness}\n</harness>\n\n"
         f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>\n\n"
@@ -236,12 +259,10 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
     life(f"compact: {original_len}ch->{len(result)}ch ({actual_ratio:.0%}), swapped {len(swap_set)} chunks")
     return result
 
-def _read_lines(path, rest):
+def _read_lines(path, offset=0, limit=None):
     content = open(path).read()
     lines = content.splitlines()
-    parts = rest.split() if rest else []
-    offset = int(parts[0]) if len(parts) > 0 else 0
-    limit = int(parts[1]) if len(parts) > 1 else len(lines)
+    if limit is None: limit = len(lines)
     selected = lines[offset:offset + limit]
     if len(selected) < len(lines):
         selected.append(f"... ({len(lines)} lines total, showing {offset}:{offset + limit})")
@@ -260,31 +281,22 @@ def last_turn_number():
     return max(int(m) for m in matches) if matches else 0
 
 def run_tool(name, args):
-    a = args.strip()
+    """Execute a tool. args is a dict from parsed JSON."""
     if name == "READ_BLOB":
-        m = REF_RE.search(a)
-        if m:
-            h = m.group(1)
-            rest = a[m.end():].strip()
-        else:
-            parts = a.split()
-            h, rest = parts[0], " ".join(parts[1:])
-        return _read_lines(f"{BLOB_DIR}/{h}", rest)
+        h = args["hash"]
+        m = REF_RE.search(h)  # accept full ref string or bare hash
+        if m: h = m.group(1)
+        return _read_lines(f"{BLOB_DIR}/{h}", args.get("offset", 0), args.get("limit"))
     if name == "READ_FILE":
-        parts = a.split()
-        path, rest = parts[0], " ".join(parts[1:])
-        return _read_lines(path, rest)
+        return _read_lines(args["path"], args.get("offset", 0), args.get("limit"))
     if name == "WRITE_FILE":
-        path, _, content = a.partition("\n")
-        if path.strip() == "SOUL.md":
-            return f"error: {path.strip()} is immutable"
-        open(path.strip(), "w").write(content)
-        return f"wrote {path.strip()} ({len(content)} chars)"
+        path = args["path"]
+        if path == "SOUL.md":
+            return f"error: {path} is immutable"
+        open(path, "w").write(args["content"])
+        return f"wrote {path} ({len(args['content'])} chars)"
     if name == "EDIT_FILE":
-        parts = a.split("\n<<<\n", 2)
-        if len(parts) != 3:
-            return "error: EDIT_FILE expects 'path\\n<<<\\nOLD\\n<<<\\nNEW'"
-        path, old, new = parts[0].strip(), parts[1], parts[2]
+        path, old, new = args["path"], args["old"], args["new"]
         if path == "SOUL.md":
             return f"error: {path} is immutable"
         text = open(path).read()
@@ -293,15 +305,12 @@ def run_tool(name, args):
         open(path, "w").write(text.replace(old, new))
         return f"edited {path}"
     if name == "LIST":
-        return "\n".join(sorted(os.listdir(a or ".")))
+        return "\n".join(sorted(os.listdir(args.get("dir", "") or ".")))
     if name == "BASH":
-        p = subprocess.run(a, shell=True, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
+        p = subprocess.run(args["cmd"], shell=True, capture_output=True, text=True, timeout=TOOL_TIMEOUT)
         return (p.stdout + p.stderr) or f"(exit {p.returncode}, no output)"
     if name == "SAY":
-        parts = a.split(None, 1)
-        if len(parts) != 2:
-            return "error: SAY expects '<chat_id> <message>'"
-        chat_id, msg = parts
+        chat_id, msg = args["chat_id"], args["message"]
         path = f"{CHATS_DIR}/{chat_id}.md"
         with open(path, "a") as f:
             f.write(f"[AGENT:{SELF} {now()}] {msg}\n")
@@ -404,33 +413,44 @@ def main():
         else:
             memory = memory_raw
         lt = life_tail()
-        resp = llm(f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n<harness>\n{harness}\n</harness>\n\n<context>\n{context}\n</context>\n\n<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>", strip_reasoning=False)
+        prompt = (f"<soul>\n{soul}\n</soul>\n\n{segment_ref}\n{summarise_ref}\n\n"
+                  f"<harness>\n{harness}\n</harness>\n\n"
+                  f"<context>\n{context}\n</context>\n\n"
+                  f"<memory>\n{memory}\n</memory>\n\n<life>\n{lt}\n</life>")
+        content, reasoning, tool_calls = llm(prompt, strip_reasoning=False, tools=TOOLS)
+        # build resp text for context (reasoning + content, no tool markers)
+        resp = ""
+        if reasoning: resp += f"<reasoning>\n{reasoning}\n</reasoning>\n"
+        if content: resp += content
         gist_text = resp[:50] + "…" + resp[-50:] if len(resp) > 101 else resp  # 50 + 1 (…) + 50
         _, resp_ref = stash(resp, gist=f"turn {turn} resp: {gist_text}")
         life(f"turn {turn} resp {resp_ref}")
         context += f"\n{resp}\n"
-        m = TOOL_RE.search(resp)
-        if not m:
+        if not tool_calls:
             tool_called = False
             last_turn_end = time.time()
             open(f"{SELF_DIR}/context.md", "w").write(context)
             continue
         tool_called = True
-        name, args = m.group(1), m.group(2)
+        tc = tool_calls[0]
+        name = tc.function.name
+        tc_args = json.loads(tc.function.arguments)
         def _timeout_handler(*_): raise TimeoutError("tool timed out")
         try:
             prev = signal.signal(signal.SIGALRM, _timeout_handler)
             signal.alarm(TOOL_TIMEOUT)
             if name == "COMPACT":
-                parts = args.split()
                 kw = {}
-                if len(parts) >= 2: kw.update(force_start=int(parts[0]), force_end=int(parts[1]))
-                if len(parts) >= 3: kw["target_ratio"] = float(parts[2])
+                if "start" in tc_args and "end" in tc_args:
+                    kw.update(force_start=tc_args["start"], force_end=tc_args["end"])
+                if "ratio" in tc_args:
+                    kw["target_ratio"] = tc_args["ratio"]
                 context = compact(context, soul, segment_ref, summarise_ref, harness, memory, lt, **kw)
                 result = f"compacted {len(context)}ch"
             elif name == "UNCOMPACT":
-                ref_m = REF_RE.search(args)
-                h = ref_m.group(1) if ref_m else args.strip()
+                h = tc_args["hash"]
+                m = REF_RE.search(h)
+                if m: h = m.group(1)
                 body = blob_body(h)
                 found = False
                 for cm in REF_RE.finditer(context):
@@ -440,7 +460,7 @@ def main():
                         break
                 result = f"uncompacted {h}" if found else f"ref {h} not in context"
             else:
-                result = run_tool(name, args)
+                result = run_tool(name, tc_args)
         except Exception as e:
             result = f"error: {e}"
         finally:
@@ -449,8 +469,8 @@ def main():
         # all tools get their result into context
         gist_text = result[:50] + "…" + result[-50:] if len(result) > 101 else result  # 50 + 1 (…) + 50
         _, result_ref = stash(result, gist=f"turn {turn} {name}: {gist_text}")
-        args_clean = args.strip().replace("\n", " ")
-        args_short = args_clean[:50] + "…" + args_clean[-50:] if len(args_clean) > 101 else args_clean  # 50 + 1 (…) + 50
+        args_str = json.dumps(tc_args, ensure_ascii=False)
+        args_short = args_str[:50] + "…" + args_str[-50:] if len(args_str) > 101 else args_str  # 50 + 1 (…) + 50
         life(f"turn {turn} {name} `{args_short}` result {result_ref}")
         if name == "READ_BLOB" or len(result) <= RESULT_STASH_LIMIT:
             context += f"\n[{name}] {escape_refs(result)}\n"
