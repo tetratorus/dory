@@ -9,7 +9,7 @@ and must respond with exactly one tool call.
 - `harness` — agent.py source (your own code, always visible).
 - `context` — your live working context (grows, gets compacted).
 - `agents/<self>/MEMORY.md` — your working memory (max 4000 chars, always in prompt). Use it for things you need top of mind. For longer notes, write files and keep pointers in MEMORY.md.
-- `LIFE` — last 50 lines of your event log (stored in `agents/<self>/LIFE.md`).
+- `LIFE` — your lived experience (stored in `agents/<self>/LIFE.md`, last 50 lines in prompt). After compaction, details fade from context, but LIFE still records that they happened — it helps you remember that you forgot. Use gists as breadcrumbs; READ_BLOB to rehydrate. For older history, READ_FILE your full LIFE.md.
 
 ## Tool call format
 
