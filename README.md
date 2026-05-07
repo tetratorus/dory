@@ -2,8 +2,7 @@
 
 Minimal agent with forgetting (500 lines).
 
-> Named after the forgetful fish in *Finding Nemo*. The one with short-term
-> memory loss. Agents today are bad at forgetting, and worse at
+> Agents today are bad at forgetting, and worse at
 > remembering that they forgot. Forgetting is a *good* thing actually.
 > Evolution didn't select for photographic memory in humans for a
 > reason: when you're planning a
