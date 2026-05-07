@@ -1,5 +1,7 @@
 # Dory
 
+<p align="center"><img src="dory.png" width="120"></p>
+
 Minimal agent with forgetting (500 lines).
 
 > Agents today are bad at forgetting, and worse at
