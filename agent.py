@@ -15,8 +15,8 @@ MEMORY_LIMIT = 4000
 HEARTBEAT_INTERVAL = 60
 VERBOSE = "--verbose" in sys.argv
 
-REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')
-TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)
+REF_RE = re.compile(r'±<hash=(\w+) gist=[^>]*>±')   # matches blob refs in context
+TOOL_RE = re.compile(r'<TOOL: (\w+)>(.*?)</TOOL>', re.DOTALL)  # matches tool calls in LLM responses
 
 os.makedirs(BLOB_DIR, exist_ok=True)
 os.makedirs(CHATS_DIR, exist_ok=True)
@@ -42,6 +42,7 @@ def life(event):
 
 
 def stash(content, gist="", refs=()):
+    """Write content to a blob file, return (hash, ref_string)."""
     refs_line = " ".join(refs)
     body = f"---\nat: {now()}\ngist: {gist}\nrefs: {refs_line}\n---\n{content}"
     h = hashlib.sha256(body.encode()).hexdigest()[:12]
@@ -51,6 +52,7 @@ def stash(content, gist="", refs=()):
 
 
 def blob_body(h):
+    """Return blob content (everything after the frontmatter)."""
     text = open(f"{BLOB_DIR}/{h}").read()
     return text.split("\n---\n", 1)[1] if "\n---\n" in text else text
 
@@ -217,22 +219,16 @@ def compact(context, soul, segment_ref, summarise_ref, harness, memory, lt,
         return context
 
     # Reassemble: walk through context lines, replace swapped chunks
-    out = []
-    skip_until = 0
+    swap_starts = {eligible[idx]["start"]: idx for idx in swap_set}
+    out, skip_until = [], 0
     for i, ln in enumerate(context_lines):
         line_num = i + 1
-        if line_num < skip_until:
-            continue
-        # check if this line starts a swapped chunk
-        swapped = False
-        for idx in swap_set:
-            chunk = eligible[idx]
-            if line_num == chunk["start"]:
-                out.append(results[idx][0])  # compacted text
-                skip_until = chunk["end"] + 1
-                swapped = True
-                break
-        if not swapped and line_num >= skip_until:
+        if line_num < skip_until: continue
+        if line_num in swap_starts:
+            idx = swap_starts[line_num]
+            out.append(results[idx][0])
+            skip_until = eligible[idx]["end"] + 1
+        else:
             out.append(ln)
 
     result = "\n".join(out)
