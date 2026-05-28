@@ -2,7 +2,7 @@
 
 <p align="center"><img src="dory.png" width="120"></p>
 
-Minimal agent with forgetting (500 lines).
+Minimal agent with forgetting (~330 lines).
 
 > Agents today are bad at forgetting, and worse at
 > remembering that they forgot. Forgetting is a *good* thing actually.
@@ -17,13 +17,11 @@ Minimal agent with forgetting (500 lines).
 ```
 agent.py             — the loop
 SOUL.md              — purpose + tool format (immutable)
-SEGMENT.md           — chunking instructions for compactor (agent-editable)
-SUMMARISE.md         — summarisation instructions for compactor (agent-editable)
 blobs/               — content-addressed blob store (shared)
 chats/<id>.md        — chat rooms (one file per room, append-only)
 agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   ├ LIFE.md          — append-only event log (every turn, every tool)
-  ├ MEMORY.md        — agent-editable working notes (capped at 4000ch)
+  ├ MEMORY.md        — agent-editable working notes (capped at 10000ch)
   ├ context.md       — last live context (resume point)
   └ subs/            — chat subscriptions (symlinks into chats/)
 ```
@@ -35,15 +33,9 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   are injected each turn. MEMORY is the agent's own scratchpad —
   learned preferences and notes it edits with `EDIT_FILE`.
 
-- **SEGMENT / SUMMARISE.** Instructions for the compactor, stashed as
-  blob refs in the agent's prompt (so they don't bloat it). The agent
-  can UNCOMPACT or READ_FILE them, and even edit them to tune its own
-  compaction strategy.
-
-- **Prompt order.** Each turn: `SOUL + segment_ref + summarise_ref
-  + harness + context + MEMORY + LIFE`. Stable prefix first,
-  append-only context next, volatile tail last — optimised for LLM
-  prompt caching.
+- **Prompt order.** Each turn: `SOUL + harness + MEMORY + context + LIFE`.
+  Stable prefix first, append-only context next, volatile tail last —
+  optimised for LLM prompt caching.
 
 - **Blobs are the substrate.** Every LLM response and every tool result
   is stashed as a blob under `blobs/`; the ref is appended to `LIFE.md`.
@@ -52,19 +44,16 @@ agents/<self>/       — per-identity dir; <self> = hash(SOUL + boot ts)
   holds content inline for free access; older content may only appear
   as a `◱hash=... gist=...◲` reference after compaction.
 
-- **Chunked compaction.** When context exceeds the limit, compaction
-  runs in the background. Phase 1: an LLM call identifies conceptual
-  chunks in the first 2/3 of context. Phase 2: each chunk is compacted
-  in parallel — the compactor sees the full agent state (soul,
-  harness, memory, life) and returns a summary, a relevance score
-  (1–10), and a gist. Chunks are swapped in from least to most relevant
-  until eligible content is compressed to 50%. The recent 1/3 of
-  context is never touched. Originals are stashed as blobs with
-  LLM-generated gists; `UNCOMPACT` rehydrates any ref inline.
+- **Halving compaction.** When context exceeds the limit, the first
+  half of context (by line count) is dumped to a blob and replaced
+  with a single ref. No LLM call, no chunking, no relevance scoring —
+  just a clean fold. The agent can `UNCOMPACT` the ref to pull the
+  original back inline, or `READ_BLOB` to peek without rehydrating.
+  Repeat halvings produce a chain of refs that always reach the
+  original content one step at a time.
 
-- **Graceful forgetting.** Compaction is semantic, not truncation.
-  Old turns lose resolution but stay reachable via blob refs.
-  The agent can `UNCOMPACT` any ref to pull it back into context.
+- **Graceful forgetting.** Old context lives on as a blob ref with a
+  short gist. The agent can `UNCOMPACT` any ref to restore it.
 
 - **Chat = file.** Each room is `chats/<id>.md`, append-only. Lines are
   tagged `[USER:name ts]` or `[AGENT:name ts]`. Agents subscribe by
